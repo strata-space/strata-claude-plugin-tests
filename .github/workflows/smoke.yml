@@ -1,0 +1,75 @@
+name: Plugin smoke tests
+
+# Tests for strata-space/strata-claude-plugin. They live here because the
+# Claude plugin directory refuses scripts and programs in a plugin repo.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 9 * * *"
+  workflow_dispatch:
+    inputs:
+      plugin_ref:
+        description: "strata-claude-plugin ref to test"
+        default: main
+
+permissions:
+  contents: read
+
+env:
+  PLUGIN_ROOT: ${{ github.workspace }}/plugin
+
+jobs:
+  presentation:
+    name: presentation skill checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          repository: strata-space/strata-claude-plugin
+          ref: ${{ inputs.plugin_ref || 'main' }}
+          path: plugin
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: "20"
+      - name: import contract and grammar compatibility
+        run: node --test tests/presentation/*.test.mjs
+
+  shellcheck:
+    name: shellcheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - name: install shellcheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck
+      - name: shellcheck tests/
+        run: shellcheck -x tests/*.sh
+
+  cross-platform:
+    name: ${{ matrix.os }} cross-platform smokes
+    needs: [shellcheck]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          repository: strata-space/strata-claude-plugin
+          ref: ${{ inputs.plugin_ref || 'main' }}
+          path: plugin
+      - name: git-mount-gitignore
+        run: bash tests/git-mount-gitignore.sh
+      - name: snapshot-fallback (skips without strata CLI installed)
+        run: bash tests/snapshot-fallback.sh
+      - name: unmount-lifecycle (skips without strata CLI installed)
+        run: bash tests/unmount-lifecycle.sh
+      - name: permission-denied (skips without strata CLI installed)
+        run: bash tests/permission-denied.sh
+      - name: doctor-linux-fuse-probe (skips off Linux)
+        run: bash tests/doctor-linux-fuse-probe.sh
