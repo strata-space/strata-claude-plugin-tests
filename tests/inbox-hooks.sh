@@ -47,6 +47,11 @@ UserPromptSubmit||5
 Stop||1
 Interrupt||1'
 
+for file in "$claude_file" "$codex_file"; do
+  bad=$(jq -r '[.hooks[][].hooks[] | select(.type != "command")] | length' "$file")
+  if [ "$bad" = "0" ]; then ok "$file: every entry has type command"; else fail "$file: $bad entries are not type command"; fi
+done
+
 # The manifests point at the hook files.
 assert_jq_field ".claude-plugin/plugin.json" '.hooks' './claude/hooks.json' "$(cat "$PLUGIN_ROOT/.claude-plugin/plugin.json")"
 assert_jq_field ".codex-plugin/plugin.json" '.hooks' './codex/hooks.json' "$(cat "$PLUGIN_ROOT/.codex-plugin/plugin.json")"
@@ -74,6 +79,7 @@ cat >"$tmp/working/strata" <<'STUB'
 #!/bin/sh
 [ "$1 $2 $3" = "inbox hook --host" ] || exit 2
 event="$(jq -r .hook_event_name)"
+printf '%s %s\n' "$4" "$event" >>"$STUB_CALLS"
 case "$event" in
   PostToolUse | PostToolBatch | UserPromptSubmit) printf '{"host":"%s","event":"%s"}\n' "$4" "$event" ;;
 esac
@@ -83,7 +89,7 @@ chmod +x "$tmp/older/strata" "$tmp/working/strata"
 
 run_entry() { # path command stdin-json: prints the exit status
   local path="$1" command="$2" input="$3" status=0
-  printf '%s' "$input" | PATH="$path" HOME="$tmp" /bin/sh -c "$command" >"$tmp/out" 2>"$tmp/err" || status=$?
+  printf '%s' "$input" | STUB_CALLS="$tmp/calls" PATH="$path" HOME="$tmp" /bin/sh -c "$command" >"$tmp/out" 2>"$tmp/err" || status=$?
   printf '%s' "$status"
 }
 
@@ -105,7 +111,13 @@ for file in "$claude_file" "$codex_file"; do
         fail "$name $event strata $case_name: status $status, stdout $(wc -c <"$tmp/out") bytes, stderr $(wc -c <"$tmp/err") bytes"
       fi
     done
+    : >"$tmp/calls"
     status="$(run_entry "$tmp/working:$base_path" "$command" "$input")"
+    if [ "$(cat "$tmp/calls")" = "$host $event" ]; then
+      ok "$name $event called strata once with --host $host and event $event"
+    else
+      fail "$name $event: strata calls were: $(cat "$tmp/calls")"
+    fi
     case "$event" in
       Stop | StopFailure | SessionEnd | Interrupt)
         if [ "$status" = "0" ] && [ ! -s "$tmp/out" ] && [ ! -s "$tmp/err" ]; then
@@ -115,7 +127,7 @@ for file in "$claude_file" "$codex_file"; do
         fi
         ;;
       *)
-        if [ "$status" = "0" ] && [ "$(jq -r .host "$tmp/out")" = "$host" ] && [ ! -s "$tmp/err" ]; then
+        if [ "$status" = "0" ] && [ "$(jq -r .host "$tmp/out")" = "$host" ] && [ "$(jq -r .event "$tmp/out")" = "$event" ] && [ ! -s "$tmp/err" ]; then
           ok "$name $event passes stdin and --host $host to strata"
         else
           fail "$name $event did not reach strata with --host $host: status $status"
