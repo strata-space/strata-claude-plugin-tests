@@ -67,6 +67,8 @@ jobs:
         run: bash tests/git-mount-gitignore.sh
       - name: inbox-hooks
         run: bash tests/inbox-hooks.sh
+      - name: agy-inbox-hooks
+        run: bash tests/agy-inbox-hooks.sh
       - name: snapshot-fallback (skips without strata CLI installed)
         run: bash tests/snapshot-fallback.sh
       - name: unmount-lifecycle (skips without strata CLI installed)
