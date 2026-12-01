@@ -12,6 +12,7 @@ Clone this repo next to the plugin repo, or set `PLUGIN_ROOT` to a plugin checko
 node --test tests/presentation/*.test.mjs
 shellcheck -x tests/*.sh
 bash tests/git-mount-gitignore.sh         # any platform
+bash tests/inbox-hooks.sh                 # any platform, needs jq
 bash tests/snapshot-fallback.sh           # any platform with strata CLI
 bash tests/unmount-lifecycle.sh           # any platform with strata CLI
 bash tests/permission-denied.sh           # any platform with strata CLI
