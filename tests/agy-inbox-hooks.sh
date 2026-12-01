@@ -21,7 +21,8 @@ done
 # `strata`, an underscore, and the server key `strata`.
 assert_jq_field "plugin.json" '.name' 'strata' "$(cat "$plugin_file")"
 assert_jq_field "mcp_config.json" '.mcpServers | keys | join(",")' 'strata' "$(cat "$mcp_file")"
-assert_jq_field "mcp_config.json" '.mcpServers.strata.url' 'https://api.strata.space/mcp' "$(cat "$mcp_file")"
+# The endpoint is the one of .mcp.json: read from that file, never a copy.
+assert_jq_field "mcp_config.json" '.mcpServers.strata.url' "$(jq -r '.mcpServers.strata.url' "$PLUGIN_ROOT/.mcp.json")" "$(cat "$mcp_file")"
 
 # One version for every manifest.
 claude_version="$(jq -r .version "$PLUGIN_ROOT/.claude-plugin/plugin.json")"
@@ -60,6 +61,13 @@ if [ "$(jq '[.. | objects | select(has("command")) | select((.timeout | type) !=
 else
   fail "an entry has no numeric timeout"
 fi
+# agy skips a hook group with "enabled": false, so the watch would be gone.
+if [ "$(jq '[.[] | select(has("enabled")) | select(.enabled != true)] | length' "$hooks_file")" = "0" ] \
+  && [ "$(jq '[.[] | select(type != "object")] | length' "$hooks_file")" = "0" ]; then
+  ok "no hook group is disabled (enabled is absent or true)"
+else
+  fail "a hook group has enabled other than absent or true"
+fi
 # A PreToolUse hook that prints nothing denies the tool call.
 if [ "$(jq '[.. | objects | keys[]? | select(. == "PreToolUse" or . == "PostToolUse")] | length' "$hooks_file")" = "0" ]; then
   ok "hooks.json has no PreToolUse or PostToolUse entry"
@@ -93,11 +101,19 @@ for other in claude/hooks.json codex/hooks.json; do
   fi
 done
 
-# The plugin directory refuses a script, a program or a #! line.
-if find "$PLUGIN_ROOT" -path "$PLUGIN_ROOT/.git" -prune -o -type f \( -name '*.sh' -o -perm -u+x \) -print | grep -q .; then
-  fail "plugin holds a script or an executable file"
+# The plugin directory accepts only md, txt, json, yaml and images (png, jpg,
+# gif, webp, ico), and refuses an executable file or a #! line.
+disallowed="$(find "$PLUGIN_ROOT" \( -path "$PLUGIN_ROOT/.git" -o -path "$PLUGIN_ROOT/.github" \) -prune -o -type f -print \
+  | grep -v -i -E '\.(md|txt|json|yaml|yml|png|jpe?g|gif|webp|ico)$' | grep -v -E '/(LICENSE|\.gitignore)$' || true)"
+if [ -z "$disallowed" ]; then
+  ok "plugin holds only md, txt, json, yaml and image files"
 else
-  ok "plugin holds no script file"
+  fail "plugin holds a file type that the directory refuses: $disallowed"
+fi
+if find "$PLUGIN_ROOT" -path "$PLUGIN_ROOT/.git" -prune -o -type f -perm -u+x -print | grep -q .; then
+  fail "plugin holds an executable file"
+else
+  ok "plugin holds no executable file"
 fi
 if grep -rIl --exclude-dir=.git '^#!' "$PLUGIN_ROOT" | grep -q .; then
   fail "plugin holds a #! line"
@@ -106,20 +122,31 @@ else
 fi
 
 # Run each entry command with three PATHs: no strata, an older strata that
-# rejects `inbox hook`, and a stand-in for the new CLI. The stand-in follows
-# the contract of `strata inbox hook --host agy`: it reads the camelCase hook
-# JSON on stdin, prints a systemMessage step at PreInvocation, and prints
-# nothing at Stop.
+# rejects `inbox hook`, and a stand-in for the new CLI. The stand-in tests the
+# wiring and one part of the contract: it needs the camelCase fields that the
+# CLI reads, and it answers invocationNum 0 (start of a turn) differently from
+# invocationNum 1 or more (a tool boundary). The real behavior is in the CLI
+# tests.
 base_path="/usr/bin:/bin"
 mkdir -p "$tmp/older" "$tmp/working"
 printf '#!/bin/sh\necho "error: unrecognized subcommand inbox" >&2\nexit 2\n' >"$tmp/older/strata"
 cat >"$tmp/working/strata" <<'STUB'
 #!/bin/sh
 [ "$1 $2 $3" = "inbox hook --host" ] || exit 2
-event="$(jq -r .hookEventName)"
+input="$(cat)"
+event="$(printf '%s' "$input" | jq -r .hookEventName)"
 printf '%s %s\n' "$4" "$event" >>"$STUB_CALLS"
+# The fields that the CLI reads from the input of agy.
+printf '%s' "$input" | jq -e 'has("conversationId") and has("hookEventName") and has("invocationNum") and has("transcriptPath")' >/dev/null || exit 3
 case "$event" in
-  PreInvocation) printf '{"injectSteps":[{"systemMessage":{"systemMessage":"Strata inbox watch: ready for this session."}}]}\n' ;;
+  PreInvocation)
+    if [ "$(printf '%s' "$input" | jq -r .invocationNum)" = "0" ]; then
+      role="turn-start"
+    else
+      role="tool-boundary"
+    fi
+    printf '{"injectSteps":[{"systemMessage":{"systemMessage":"%s"}}]}\n' "$role"
+    ;;
 esac
 exit 0
 STUB
@@ -132,7 +159,7 @@ run_entry() { # path command stdin-json: prints the exit status
 }
 
 while IFS='|' read -r event _matcher _timeout command _type; do
-  input="{\"hookEventName\":\"$event\",\"conversationId\":\"c1\",\"invocationNum\":0,\"initialNumSteps\":1}"
+  input="{\"hookEventName\":\"$event\",\"conversationId\":\"c1\",\"invocationNum\":0,\"initialNumSteps\":1,\"transcriptPath\":\"/x/c1/.system_generated/logs/transcript_full.jsonl\"}"
   for case_name in absent older; do
     case "$case_name" in
       absent) path="$base_path" ;;
@@ -161,13 +188,29 @@ while IFS='|' read -r event _matcher _timeout command _type; do
       fi
       ;;
     *)
-      if [ "$status" = "0" ] && [ "$(jq -r '.injectSteps[0].systemMessage.systemMessage' "$tmp/out")" = "Strata inbox watch: ready for this session." ] && [ ! -s "$tmp/err" ]; then
+      if [ "$status" = "0" ] && [ "$(jq -r '.injectSteps[0].systemMessage.systemMessage' "$tmp/out")" = "turn-start" ] && [ ! -s "$tmp/err" ]; then
         ok "agy $event passes the camelCase stdin to strata and prints its injectSteps output"
       else
         fail "agy $event did not reach strata: status $status"
       fi
       ;;
   esac
+  if [ "$event" = "PreInvocation" ]; then
+    later="${input/\"invocationNum\":0/\"invocationNum\":2}"
+    status="$(run_entry "$tmp/working:$base_path" "$command" "$later")"
+    if [ "$status" = "0" ] && [ "$(jq -r '.injectSteps[0].systemMessage.systemMessage' "$tmp/out")" = "tool-boundary" ]; then
+      ok "agy PreInvocation with invocationNum 2 reaches strata as a tool boundary"
+    else
+      fail "agy PreInvocation with invocationNum 2: status $status"
+    fi
+    # An input without the fields that the CLI reads is refused by the stand-in.
+    status="$(run_entry "$tmp/working:$base_path" "$command" '{"hookEventName":"PreInvocation"}')"
+    if [ "$status" = "0" ] && [ ! -s "$tmp/out" ]; then
+      ok "agy hook exits 0 and prints nothing when strata rejects the input"
+    else
+      fail "agy hook with a bad input: status $status"
+    fi
+  fi
 done < <(entries)
 
 # With the agy CLI: the loader reads the hooks file and the MCP file, and
