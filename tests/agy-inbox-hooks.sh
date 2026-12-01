@@ -105,6 +105,8 @@ done
 # gif, webp, ico), and refuses an executable file or a #! line.
 disallowed="$(find "$PLUGIN_ROOT" \( -path "$PLUGIN_ROOT/.git" -o -path "$PLUGIN_ROOT/.github" \) -prune -o -type f -print \
   | grep -v -i -E '\.(md|txt|json|yaml|yml|png|jpe?g|gif|webp|ico)$' | grep -v -E '/(LICENSE|\.gitignore)$' || true)"
+# A package-manager config is refused even with a .json name.
+disallowed="$disallowed$(find "$PLUGIN_ROOT" -path "$PLUGIN_ROOT/.git" -prune -o -type f \( -name 'package*.json' -o -name 'tsconfig*.json' -o -name 'composer.json' \) -print)"
 if [ -z "$disallowed" ]; then
   ok "plugin holds only md, txt, json, yaml and image files"
 else
