@@ -33,7 +33,17 @@ assert_jq_field "cursor/hooks.json" 'keys | join(",")' 'hooks,version' "$(cat "$
 entries() { # "event|timeout|command" lines
   jq -r '.hooks | to_entries[] | .key as $event | .value[] | [$event, (.timeout | tostring), .command] | join("|")' "$hooks_file"
 }
-want_command='command -v strata >/dev/null 2>&1 && strata inbox hook --host cursor 2>/dev/null; exit 0'
+# Each entry runs the CLI and keeps its answer. When the CLI prints nothing,
+# the entry prints a fallback: {"continue":true} for beforeSubmitPrompt (a hook
+# that can block a prompt) and {} for the others.
+core='command -v strata >/dev/null 2>&1 && strata inbox hook --host cursor 2>/dev/null'
+want_command() { # fallback
+  # shellcheck disable=SC2016
+  printf 'out=$(%s); [ -n "$out" ] && printf '"'"'%%s\\n'"'"' "$out" || echo '"'"'%s'"'"'; exit 0' "$core" "$1"
+}
+fallback_of() { # event
+  if [ "$1" = "beforeSubmitPrompt" ]; then printf '%s' '{"continue":true}'; else printf '%s' '{}'; fi
+}
 
 # The bind, the tool boundary, the start of a turn and the end of a turn.
 actual_set="$(entries | awk -F'|' '{print $1"|"$2}' | sort)"
@@ -43,8 +53,12 @@ if [ "$actual_set" = "$want_set" ]; then
 else
   fail "cursor/hooks.json entries differ: $actual_set"
 fi
-if [ "$(entries | awk -F'|' '{print $3}' | sort -u)" = "$want_command" ]; then
-  ok "cursor/hooks.json runs the inline command for cursor"
+commands_ok=1
+while IFS='|' read -r event _timeout command; do
+  [ "$command" = "$(want_command "$(fallback_of "$event")")" ] || { commands_ok=0; log "  command of $event differs"; }
+done < <(entries)
+if [ "$commands_ok" = "1" ]; then
+  ok "cursor/hooks.json runs the inline command with its fallback for each entry"
 else
   fail "cursor/hooks.json command differs from the inline command"
 fi
@@ -142,8 +156,8 @@ while IFS='|' read -r event _timeout command; do
       older) path="$tmp/older:$base_path" ;;
     esac
     status="$(run_entry "$path" "$command" "$input")"
-    if [ "$status" = "0" ] && [ ! -s "$tmp/out" ] && [ ! -s "$tmp/err" ]; then
-      ok "cursor $event exits 0 with no output, strata $case_name"
+    if [ "$status" = "0" ] && [ "$(cat "$tmp/out")" = "$(fallback_of "$event")" ] && [ ! -s "$tmp/err" ]; then
+      ok "cursor $event exits 0 and prints its fallback JSON, strata $case_name"
     else
       fail "cursor $event strata $case_name: status $status, stdout $(wc -c <"$tmp/out") bytes, stderr $(wc -c <"$tmp/err") bytes"
     fi
@@ -155,7 +169,7 @@ while IFS='|' read -r event _timeout command; do
   else
     fail "cursor $event: status $status, strata calls were: $(cat "$tmp/calls")"
   fi
-  if [ "$(jq 'has("followup_message")' "$tmp/out")" = "false" ]; then
+  if [ "$(jq 'has("followup_message")' "$tmp/out")" = "false" ] && jq -e . "$tmp/out" >/dev/null; then
     ok "cursor $event output has no followup_message"
   else
     fail "cursor $event output has a followup_message"
@@ -171,8 +185,8 @@ while IFS='|' read -r event _timeout command; do
   esac
   # An input without the fields that the CLI reads is refused by the stand-in.
   status="$(run_entry "$tmp/working:$base_path" "$command" "{\"hook_event_name\":\"$event\"}")"
-  if [ "$status" = "0" ] && [ ! -s "$tmp/out" ]; then
-    ok "cursor $event exits 0 and prints nothing when strata rejects the input"
+  if [ "$status" = "0" ] && [ "$(cat "$tmp/out")" = "$(fallback_of "$event")" ]; then
+    ok "cursor $event exits 0 and prints its fallback JSON when strata rejects the input"
   else
     fail "cursor $event with a bad input: status $status"
   fi
