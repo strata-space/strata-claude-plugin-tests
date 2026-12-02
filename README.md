@@ -14,6 +14,7 @@ shellcheck -x tests/*.sh
 bash tests/git-mount-gitignore.sh         # any platform
 bash tests/inbox-hooks.sh                 # any platform, needs jq
 bash tests/agy-inbox-hooks.sh             # any platform, needs jq (uses agy and claude when present)
+bash tests/cursor-inbox-hooks.sh          # any platform, needs jq (uses claude when present)
 bash tests/snapshot-fallback.sh           # any platform with strata CLI
 bash tests/unmount-lifecycle.sh           # any platform with strata CLI
 bash tests/permission-denied.sh           # any platform with strata CLI
